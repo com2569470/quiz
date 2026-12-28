@@ -1244,5 +1244,312 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth
   window.__AP_PREP_QUICK__ = { pickPreviews, matchMedia, ymdOf, shiftYmd, normDate };
 })();
 </script>
+<script type="module" id="ap-yt-video-module">
+/* ===== 🎬 期末教學影片 (YouTube)：語音摘要／心智圖清單頂端＋章節頁按鈕。只讀 content/video_index，不寫入任何資料，不改 app_src。 ===== */
+import { getApps } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+
+(() => {
+  "use strict";
+  const FS_BASE = "https://firestore.googleapis.com/v1/projects/all-pass-quiz/databases/(default)/documents";
+  const LIST_ID = "ap-yt-videos";
+  const DETAIL_ID = "ap-yt-detail";
+  const CACHE_KEY = "allpass_video_index_v1";
+  const SUBJ_ORDER = ["藥物化學(一)", "藥劑學(二)", "藥理學(一)"];
+  let videoIdx = null;
+  let mediaIdx = null;
+  let loadingP = null;
+  let lastListKey = "";
+  let scheduled = false;
+
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const isClinical = (it) => /臨床檢驗|臨檢/.test(String((it && it.subject) || "") + " " + String((it && it.subject_short) || "") + " " + String((it && it.title) || "") + " " + String((it && it.chapter) || ""));
+
+  function groupSubject(it) {
+    const s = String((it && it.subject) || "").replace(/\s+/g, "");
+    if (s === "藥理學" || s === "藥理學(一)" || s === "藥理") return "藥理學(一)";
+    if (s === "藥物化學" || s === "藥化" || s === "藥物化學(一)") return "藥物化學(一)";
+    if (s === "藥劑學" || s === "藥劑" || s === "藥劑學(二)") return "藥劑學(二)";
+    return String((it && it.subject) || "其他");
+  }
+
+  function safeYoutube(url) {
+    try {
+      const u = new URL(String(url || "").trim());
+      if (u.protocol !== "https:") return "";
+      const host = u.hostname.replace(/^www\./, "").toLowerCase();
+      if (host === "youtu.be") {
+        const id = u.pathname.replace(/^\//, "").split("/")[0];
+        return /^[\w-]{6,20}$/.test(id) ? "https://youtu.be/" + id : "";
+      }
+      if (host === "youtube.com" || host === "m.youtube.com" || host === "youtube-nocookie.com") {
+        if (u.pathname === "/watch") {
+          const id = u.searchParams.get("v") || "";
+          return /^[\w-]{6,20}$/.test(id) ? "https://www.youtube.com/watch?v=" + id : "";
+        }
+        const m = u.pathname.match(/^\/(shorts|embed|live)\/([\w-]{6,20})\/?$/);
+        return m ? "https://www.youtube.com/" + m[1] + "/" + m[2] : "";
+      }
+      return "";
+    } catch (e) { return ""; }
+  }
+
+  function chapterRank(ch) {
+    const s = String(ch || "");
+    const nums = [];
+    const re = /\d+/g;
+    let m;
+    while ((m = re.exec(s))) nums.push(Number(m[0]));
+    return nums;
+  }
+  function cmpChapter(a, b) {
+    const na = chapterRank(a.chapter), nb = chapterRank(b.chapter);
+    const n = Math.max(na.length, nb.length);
+    for (let i = 0; i < n; i++) {
+      const da = na[i] == null ? -1 : na[i];
+      const db = nb[i] == null ? -1 : nb[i];
+      if (da !== db) return da - db;
+    }
+    return String(a.chapter || "").localeCompare(String(b.chapter || ""), "zh-Hant") || String(a.title || "").localeCompare(String(b.title || ""), "zh-Hant");
+  }
+  function subjRank(name) {
+    const i = SUBJ_ORDER.indexOf(name);
+    return i < 0 ? SUBJ_ORDER.length : i;
+  }
+
+  function usableItems(idx) {
+    const raw = (idx && Array.isArray(idx.items)) ? idx.items : [];
+    return raw.filter((it) => it && !isClinical(it) && safeYoutube(it.youtube_url) && String(it.title || it.chapter || "").trim());
+  }
+
+  function grouped(items) {
+    const map = new Map();
+    items.forEach((it) => {
+      const g = groupSubject(it);
+      if (!map.has(g)) map.set(g, []);
+      map.get(g).push(it);
+    });
+    const names = Array.from(map.keys()).sort((a, b) => subjRank(a) - subjRank(b) || a.localeCompare(b, "zh-Hant"));
+    return names.map((name) => ({ name, items: map.get(name).slice().sort(cmpChapter) }));
+  }
+
+  function readCache() {
+    try {
+      const s = localStorage.getItem(CACHE_KEY);
+      return s ? JSON.parse(s) : null;
+    } catch (e) { return null; }
+  }
+  function writeCache(idx) {
+    try { localStorage.setItem(CACHE_KEY, JSON.stringify(idx)); } catch (e) {}
+  }
+
+  async function token() {
+    const apps = getApps();
+    if (!apps.length) return null;
+    const auth = getAuth(apps[0]);
+    if (!auth.currentUser && auth.authStateReady) await auth.authStateReady();
+    return auth.currentUser ? auth.currentUser.getIdToken() : null;
+  }
+
+  function parseDoc(j) {
+    if (!j || !j.fields) return { items: [] };
+    if (j.fields.json && typeof j.fields.json.stringValue === "string") {
+      try { return JSON.parse(j.fields.json.stringValue); } catch (e) { return { items: [] }; }
+    }
+    return { items: [] };
+  }
+
+  async function fetchDoc(name) {
+    const t = await token();
+    if (!t) throw new Error("no auth");
+    const r = await fetch(FS_BASE + "/content/" + name, { headers: { Authorization: "Bearer " + t } });
+    if (r.status === 404) return { items: [] };
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return parseDoc(await r.json());
+  }
+
+  function loadIndexes(force) {
+    if (loadingP && !force) return loadingP;
+    loadingP = fetchDoc("video_index").then((v) => {
+      videoIdx = v && typeof v === "object" ? v : { items: [] };
+      writeCache(videoIdx);
+    }).catch(() => {
+      if (!videoIdx) videoIdx = readCache() || { items: [] };
+    }).then(() => {
+      if (mediaIdx && !force) return;
+      return fetchDoc("media_index").then((m) => { if (m) mediaIdx = m; }).catch(() => {});
+    });
+    return loadingP;
+  }
+
+  function ensureStyle() {
+    if (document.getElementById(LIST_ID + "-style")) return;
+    const st = document.createElement("style");
+    st.id = LIST_ID + "-style";
+    st.textContent = "#" + LIST_ID + "{border:2px solid #e11d48;background:linear-gradient(180deg,#fff5f6,#ffffff);margin:0 0 12px;padding:14px 14px 12px}"
+      + "#" + LIST_ID + " h2{margin:0 0 6px;font-size:1.08rem}"
+      + "#" + LIST_ID + " .apy-subj{margin-top:10px}"
+      + "#" + LIST_ID + " .apy-subj h3{margin:0 0 6px;font-size:.95rem;color:#9f1239}"
+      + "#" + LIST_ID + " .apy-row{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #f3d0d6}"
+      + "#" + LIST_ID + " .apy-meta{flex:1 1 auto;min-width:0}"
+      + "#" + LIST_ID + " .apy-ch{display:block;font-weight:800;line-height:1.35}"
+      + "#" + LIST_ID + " .apy-title{display:block;margin-top:2px;font-size:.9rem;line-height:1.35;color:var(--text,#243238)}"
+      + "#" + LIST_ID + " .apy-dur{display:inline-block;margin-top:4px;font-size:.75rem;font-weight:800;padding:1px 8px;border-radius:999px;background:#ffe4e8;color:#9f1239}"
+      + "#" + LIST_ID + " .apy-go,#" + DETAIL_ID + " .apy-go{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:0 12px;border-radius:12px;background:#e11d48;color:#fff;font-weight:800;font-size:.92rem;text-decoration:none;white-space:nowrap}"
+      + "#" + DETAIL_ID + "{margin-top:10px}"
+      + "#" + DETAIL_ID + " .apy-go{width:100%;box-sizing:border-box}"
+      + "#" + DETAIL_ID + " .apy-one{margin-top:8px}";
+    document.head.appendChild(st);
+  }
+
+  function renderList() {
+    const setup = document.getElementById("media-setup");
+    if (!setup) return;
+    const items = usableItems(videoIdx);
+    let card = document.getElementById(LIST_ID);
+    if (!items.length) {
+      if (card) card.remove();
+      lastListKey = "";
+      return;
+    }
+    ensureStyle();
+    const groups = grouped(items);
+    const key = groups.map((g) => g.name + ":" + g.items.map((it) => [it.id, it.title, it.chapter, it.duration, safeYoutube(it.youtube_url)].join("~")).join(",")).join("|");
+    if (!card) {
+      card = document.createElement("div");
+      card.id = LIST_ID;
+      card.className = "card";
+      card.setAttribute("aria-label", "期末教學影片 (YouTube)");
+    }
+    if (key !== lastListKey || !card.childNodes.length) {
+      lastListKey = key;
+      card.innerHTML = "<h2>🎬 期末教學影片 (YouTube)</h2>" + groups.map((g) => {
+        return '<div class="apy-subj"><h3>' + esc(g.name) + "</h3>" + g.items.map((it) => {
+          const href = safeYoutube(it.youtube_url);
+          const dur = String(it.duration || "").trim();
+          const ch = String(it.chapter || "").trim();
+          const title = String(it.title || "").trim();
+          return '<div class="apy-row"><div class="apy-meta">'
+            + (ch ? '<span class="apy-ch">' + esc(ch) + "</span>" : "")
+            + (title && title !== ch ? '<span class="apy-title">' + esc(title) + "</span>" : "")
+            + (dur ? '<span class="apy-dur">' + esc(dur) + "</span>" : "")
+            + '</div><a class="apy-go" href="' + esc(href) + '" target="_blank" rel="noopener">觀看影片 ↗</a></div>';
+        }).join("") + "</div>";
+      }).join("");
+    }
+    if (setup.firstElementChild !== card) setup.insertBefore(card, setup.firstChild);
+  }
+
+  function currentMediaId() {
+    try {
+      if (typeof apm !== "undefined" && apm && apm.cur && apm.cur.id) return String(apm.cur.id);
+    } catch (e) {}
+    const view = document.getElementById("media-view");
+    const h2 = view && view.querySelector("h2");
+    const label = h2 ? h2.textContent.trim() : "";
+    if (!label || !mediaIdx || !Array.isArray(mediaIdx.items)) return "";
+    const hits = mediaIdx.items.filter((it) => {
+      const lab = String(it.subject || "") + " " + String(it.chapter || "") + (it.chapter_title ? "　" + it.chapter_title : "");
+      return lab.trim() === label;
+    });
+    return hits.length === 1 ? String(hits[0].id) : "";
+  }
+
+  function renderDetail() {
+    const screen = document.getElementById("screen-media");
+    const view = document.getElementById("media-view");
+    const existing = document.getElementById(DETAIL_ID);
+    const active = screen && screen.classList.contains("active") && view && view.childNodes.length;
+    if (!active) {
+      if (existing) existing.remove();
+      return;
+    }
+    const mid = currentMediaId();
+    const hits = usableItems(videoIdx).filter((it) => mid && String(it.media_id || "") === mid);
+    if (!hits.length) {
+      if (existing) existing.remove();
+      return;
+    }
+    ensureStyle();
+    let box = existing;
+    if (!box) {
+      box = document.createElement("div");
+      box.id = DETAIL_ID;
+    }
+    const key = mid + "|" + hits.map((it) => safeYoutube(it.youtube_url) + "~" + (it.duration || "")).join(",");
+    if (box.dataset.key !== key) {
+      box.dataset.key = key;
+      box.innerHTML = hits.map((it, i) => {
+        const href = safeYoutube(it.youtube_url);
+        const dur = String(it.duration || "").trim();
+        const label = "🎬 觀看 YouTube 教學影片" + (dur ? "（" + dur + "）" : "") + " ↗";
+        return '<div class="apy-one"><a class="apy-go" href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(label) + "</a></div>";
+      }).join("");
+    }
+    const player = view.querySelector(".apm-player");
+    const tools = view.querySelector(".apm-tools");
+    if (player) {
+      /* #apm-ctl 在尚未載入語音前是 hidden，按鈕要放在它外面，載入前後都看得到 */
+      const anchor = player.querySelector("#apm-ctl") || player.querySelector("#apm-load") || player;
+      if (anchor === player) {
+        if (box.parentNode !== player) player.appendChild(box);
+      } else if (anchor.nextElementSibling !== box) {
+        anchor.insertAdjacentElement("afterend", box);
+      }
+    } else if (tools) {
+      if (tools.nextElementSibling !== box) tools.insertAdjacentElement("afterend", box);
+    } else {
+      const card = view.querySelector(".card");
+      if (card && card.nextElementSibling !== box && box.parentNode !== view) card.insertAdjacentElement("afterend", box);
+      else if (!box.parentNode) view.appendChild(box);
+    }
+  }
+
+  function renderAll() {
+    try { renderList(); } catch (e) {}
+    try { renderDetail(); } catch (e) {}
+  }
+
+  function schedule() {
+    if (scheduled) return;
+    scheduled = true;
+    setTimeout(() => { scheduled = false; renderAll(); }, 60);
+  }
+
+  let tries = 0;
+  function tick() {
+    if (document.body.classList.contains("ap-locked")) return;
+    if (typeof window.openDoc !== "function") {
+      if (tries++ < 80) setTimeout(tick, 500);
+      return;
+    }
+    loadIndexes(false).then(renderAll).catch(() => {});
+  }
+
+  const start = () => {
+    const mo = new MutationObserver(() => {
+      if (!document.body.classList.contains("ap-locked")) { mo.disconnect(); tick(); }
+    });
+    mo.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    tick();
+    const dom = new MutationObserver(() => {
+      if (document.body.classList.contains("ap-locked")) return;
+      if (!videoIdx) return;
+      schedule();
+    });
+    dom.observe(document.body, { childList: true, subtree: true });
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !document.body.classList.contains("ap-locked")) {
+      loadIndexes(true).then(renderAll).catch(() => {});
+    }
+  });
+
+  window.__AP_YT_VIDEOS__ = { usableItems, grouped, safeYoutube, groupSubject, renderAll, setIndex: (v) => { videoIdx = v; renderAll(); } };
+})();
+</script>
 </body>
 </html>
