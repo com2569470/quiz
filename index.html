@@ -1087,5 +1087,162 @@ if ("serviceWorker" in navigator) {
 
 
 </script>
+<script type="module" id="ap-prep-quick-module">
+/* ===== 📌 今日／明日上課預習快捷卡（首頁最上方；只讀 content/doc_index 與 content/media_index，不寫入任何資料） ===== */
+import { getApps } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+
+(() => {
+  "use strict";
+  const FS_BASE = "https://firestore.googleapis.com/v1/projects/all-pass-quiz/databases/(default)/documents";
+  const CARD_ID = "ap-prep-quick";
+  const WD = "日一二三四五六";
+  let docsIdx = null, mediaIdx = null, loadingP = null, lastKey = "";
+
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const ymdOf = (d) => { const p = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d); const g = (t) => (p.find((x) => x.type === t) || {}).value || ""; return g("year") + "-" + g("month") + "-" + g("day"); };
+  const shiftYmd = (ymd, n) => { const t = new Date(ymd + "T12:00:00+08:00"); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
+  const dayLabel = (ymd) => { const t = new Date(ymd + "T12:00:00+08:00"); return Number(ymd.slice(5, 7)) + "/" + Number(ymd.slice(8, 10)) + "（" + WD[t.getUTCDay()] + "）"; };
+  /* 日期以文件的 date 欄位為準（上課日），不用 doc id 內的日期 */
+  const normDate = (v) => { const s = String(v || "").trim(); if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s; const m = s.match(/^(\d{4})(\d{2})(\d{2})$/); return m ? m[1] + "-" + m[2] + "-" + m[3] : ""; };
+  const isClinical = (it) => /臨床檢驗|臨檢/.test(String(it.subject || "") + " " + String(it.subject_short || ""));
+  function subjKey(it) {
+    const s = (String(it.subject || "") + " " + String(it.subject_short || "")).replace(/\s+/g, "");
+    if (/藥劑學?實驗/.test(s)) return "藥劑實驗";
+    if (/藥學科學實驗|藥科實驗|藥科/.test(s)) return "藥科實驗";
+    if (/藥理/.test(s)) return "藥理";
+    if (/藥劑/.test(s)) return "藥劑";
+    if (/藥物分析|藥分/.test(s)) return "藥分";
+    if (/生藥/.test(s)) return "生藥";
+    if (/藥物化學|藥化/.test(s)) return "藥化";
+    return s;
+  }
+  const chKey = (v) => { const m = String(v || "").match(/(?:Ch|講義)\s*\d+(?:-\d+)?/i); return m ? m[0].replace(/\s+/g, "").toLowerCase() : ""; };
+
+  /* 今天～明天的預習文件；今天優先，同一天講義版在前、預習影片重點在後 */
+  function pickPreviews(items, today, tomorrow) {
+    const rank = (it) => (/講義版/.test(it.title || "") ? 0 : /影片/.test(it.title || "") ? 2 : 1);
+    return (items || []).filter((it) => it && it.kind === "預習" && !isClinical(it) && (normDate(it.date) === today || normDate(it.date) === tomorrow))
+      .map((it) => Object.assign({}, it, { _d: normDate(it.date) }))
+      .sort((a, b) => (a._d === b._d ? 0 : a._d === today ? -1 : 1) || subjKey(a).localeCompare(subjKey(b), "zh-Hant") || rank(a) - rank(b) || String(a.title || "").localeCompare(String(b.title || ""), "zh-Hant"));
+  }
+  /* 同一天、同一科的語音摘要／心智圖；同科同天有多筆時用章節比對，比不到就不放按鈕 */
+  function matchMedia(doc, mediaItems) {
+    const same = (mediaItems || []).filter((m) => m && !isClinical(m) && normDate(m.date) === doc._d && subjKey(m) === subjKey(doc));
+    if (same.length <= 1) return same[0] || null;
+    const dc = chKey(doc.chapter) || chKey(doc.title);
+    const hit = dc ? same.filter((m) => (chKey(m.chapter) || chKey(m.chapter_title)) === dc) : [];
+    return hit.length === 1 ? hit[0] : null;
+  }
+
+  function idbIndex(dbName) {
+    return new Promise((res) => {
+      try {
+        const rq = indexedDB.open(dbName, 1);
+        rq.onupgradeneeded = () => { try { rq.transaction.abort(); } catch (e) {} };
+        rq.onsuccess = () => { try { const db = rq.result; if (!db.objectStoreNames.contains("meta")) { db.close(); return res(null); } const g = db.transaction("meta", "readonly").objectStore("meta").get("index"); g.onsuccess = () => { db.close(); res(g.result || null); }; g.onerror = () => { db.close(); res(null); }; } catch (e) { res(null); } };
+        rq.onerror = () => res(null);
+      } catch (e) { res(null); }
+    });
+  }
+  async function token() {
+    const apps = getApps(); if (!apps.length) return null;
+    const auth = getAuth(apps[0]);
+    if (!auth.currentUser && auth.authStateReady) await auth.authStateReady();
+    return auth.currentUser ? auth.currentUser.getIdToken() : null;
+  }
+  async function fetchIndex(name, dbName) {
+    try {
+      const t = await token(); if (!t) throw new Error("no auth");
+      const r = await fetch(FS_BASE + "/content/" + name, { headers: { Authorization: "Bearer " + t } });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const j = await r.json();
+      return j.fields && j.fields.json ? JSON.parse(j.fields.json.stringValue) : { items: [] };
+    } catch (e) { return await idbIndex(dbName); /* 離線或讀取失敗：用這台裝置上次存的目錄 */ }
+  }
+  function loadIndexes(force) {
+    if (loadingP && !force) return loadingP;
+    loadingP = Promise.all([fetchIndex("doc_index", "allpass_docs"), fetchIndex("media_index", "allpass_media")]).then(([d, m]) => { if (d) docsIdx = d; if (m) mediaIdx = m; });
+    return loadingP;
+  }
+
+  function ensureStyle() {
+    if (document.getElementById(CARD_ID + "-style")) return;
+    const st = document.createElement("style"); st.id = CARD_ID + "-style";
+    st.textContent = "#" + CARD_ID + "{border:2px solid var(--accent,#1F8F78);background:linear-gradient(180deg,#f2fbf8,#ffffff);margin:0 0 12px;padding:14px 14px 12px}"
+      + "#" + CARD_ID + " h2{margin:0 0 8px;font-size:1.08rem}"
+      + "#" + CARD_ID + " .apq-item{margin-top:8px}"
+      + "#" + CARD_ID + " .apq-main{display:block;width:100%;text-align:left;background:var(--card2,#f3faf7);color:var(--text,#243238);border:1px solid var(--border,#d8e8e2);border-radius:14px;padding:11px 12px;min-height:56px;cursor:pointer;font:inherit}"
+      + "#" + CARD_ID + " .apq-main:active{transform:scale(.99)}"
+      + "#" + CARD_ID + " .apq-tag{display:inline-block;font-size:.78rem;font-weight:900;padding:2px 9px;border-radius:999px;margin-right:6px;background:var(--accent,#1F8F78);color:#fff}"
+      + "#" + CARD_ID + " .apq-tag.tmr{background:#f59e0b}"
+      + "#" + CARD_ID + " .apq-subj{font-weight:800}"
+      + "#" + CARD_ID + " .apq-title{display:block;margin-top:4px;font-size:1rem;font-weight:700;line-height:1.4}"
+      + "#" + CARD_ID + " .apq-go{float:right;color:var(--accent,#1F8F78);font-weight:900}"
+      + "#" + CARD_ID + " .apq-links{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}"
+      + "#" + CARD_ID + " .apq-links button{flex:1 1 auto;min-height:42px;border-radius:12px;border:1px solid var(--border,#d8e8e2);background:#fff;color:var(--text,#243238);font:inherit;font-weight:700;font-size:.92rem;padding:0 10px;cursor:pointer}";
+    document.head.appendChild(st);
+  }
+
+  function openDocId(id) {
+    try { if (typeof window.openDoc === "function") { history.replaceState(null, "", location.pathname + location.search + "#doc=" + encodeURIComponent(id)); window.showScreen && window.showScreen("screen-home"); window.showAppMode && window.showAppMode("docs"); window.openDoc(id); return; } } catch (e) {}
+    location.hash = "doc=" + encodeURIComponent(id);
+  }
+  function openMediaId(id) {
+    try { if (typeof window.openMedia === "function") { window.openMedia(id, "home"); return; } } catch (e) {}
+    const b = document.getElementById("mode-media"); if (b) b.click();
+  }
+
+  function render() {
+    const home = document.getElementById("screen-home"); if (!home || !docsIdx) return;
+    const today = ymdOf(new Date()), tomorrow = shiftYmd(today, 1);
+    const list = pickPreviews(docsIdx.items, today, tomorrow);
+    let card = document.getElementById(CARD_ID);
+    if (!list.length) { if (card) card.remove(); lastKey = today; return; }
+    ensureStyle();
+    const key = today + "|" + list.map((d) => d.id).join(",") + "|" + ((mediaIdx && mediaIdx.items) || []).map((m) => m.id).join(",");
+    if (!card) { card = document.createElement("div"); card.id = CARD_ID; card.className = "card"; card.setAttribute("aria-label", "今日／明日上課預習"); }
+    if (key !== lastKey || !card.childNodes.length) {
+      lastKey = key;
+      const mediaItems = (mediaIdx && mediaIdx.items) || [];
+      card.innerHTML = "<h2>📌 今日／明日上課預習</h2>" + list.map((d) => {
+        const isToday = d._d === today;
+        const m = matchMedia(d, mediaItems);
+        const subj = d.subject_short || d.subject || "";
+        const links = [];
+        if (m && m.audio) links.push('<button type="button" data-media="' + esc(m.id) + '">🎧 語音摘要</button>');
+        if (m && (m.image || m.outline)) links.push('<button type="button" data-media="' + esc(m.id) + '">🧠 心智圖</button>');
+        return '<div class="apq-item"><button type="button" class="apq-main" data-doc="' + esc(d.id) + '"><span class="apq-go">開啟 ›</span><span class="apq-tag' + (isToday ? "" : " tmr") + '">' + (isToday ? "今天" : "明天") + " " + esc(dayLabel(d._d)) + '</span><span class="apq-subj">' + esc(subj) + (d.teacher ? "・" + esc(d.teacher) : "") + '</span><span class="apq-title">📘 ' + esc(d.title || d.id) + "</span></button>"
+          + (links.length ? '<div class="apq-links">' + links.join("") + "</div>" : "") + "</div>";
+      }).join("");
+      card.onclick = (ev) => {
+        const b = ev.target.closest("button"); if (!b || !card.contains(b)) return;
+        if (b.dataset.doc) openDocId(b.dataset.doc);
+        else if (b.dataset.media) openMediaId(b.dataset.media);
+      };
+    }
+    if (home.firstElementChild !== card) home.insertBefore(card, home.firstChild);
+  }
+
+  let tries = 0;
+  function tick() {
+    if (document.body.classList.contains("ap-locked")) return;
+    if (!document.getElementById("screen-home") || typeof window.openDoc !== "function") { if (tries++ < 60) setTimeout(tick, 500); return; }
+    loadIndexes(false).then(render).catch(() => {});
+  }
+  const start = () => { const mo = new MutationObserver(() => { if (!document.body.classList.contains("ap-locked")) { mo.disconnect(); tick(); } }); mo.observe(document.body, { attributes: true, attributeFilter: ["class"] }); tick(); };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
+  /* 回到前景或跨過午夜時重新判斷今天／明天 */
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && !document.body.classList.contains("ap-locked")) { loadIndexes(true).then(render).catch(() => {}); } });
+  setInterval(() => { if (docsIdx && ymdOf(new Date()) !== lastKey.split("|")[0]) render(); }, 60000);
+  /* 其他程式（例如主題橫幅）若改動首頁順序，維持卡片在最上方 */
+  const homeEl = () => document.getElementById("screen-home");
+  const keepTop = new MutationObserver(() => { const h = homeEl(), c = document.getElementById(CARD_ID); if (h && c && h.firstElementChild !== c) h.insertBefore(c, h.firstChild); });
+  const attachKeep = () => { const h = homeEl(); if (h) keepTop.observe(h, { childList: true }); else setTimeout(attachKeep, 500); };
+  attachKeep();
+
+  window.__AP_PREP_QUICK__ = { pickPreviews, matchMedia, ymdOf, shiftYmd, normDate };
+})();
+</script>
 </body>
 </html>
