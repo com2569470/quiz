@@ -1,0 +1,46 @@
+{
+  "name": "All-Pass 刷題網",
+  "short_name": "All-Pass刷題",
+  "description": "嘉藥藥學三甲 115-1 期末刷題、字卡、講義預習與課程錄音自動整理",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#EAF5F0",
+  "theme_color": "#DDF3EC",
+  "lang": "zh-Hant",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "錄音上傳",
+      "short_name": "錄音上傳",
+      "description": "依課表自動命名並上傳課程錄音",
+      "url": "./#rec"
+    },
+    {
+      "name": "講義與預習",
+      "short_name": "講義預習",
+      "description": "開啟預習 PDF、心智圖與語音摘要",
+      "url": "./#docs"
+    }
+  ]
+}

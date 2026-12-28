@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#DDF3EC">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="All-Pass刷題">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png">
 <title>All pass刷題網</title>
 <style>
 :root {
@@ -21,13 +26,14 @@
   --touch: 52px;
   --radius: 16px;
   --shadow: 0 8px 28px rgba(31,90,80,0.122);
+  --safe-t: env(safe-area-inset-top, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
   font-family: "PingFang TC","Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif;
   min-height: 100%; }
-body { padding: 12px 12px calc(16px + var(--safe-b)); max-width: 720px; margin: 0 auto; }
+body { padding: max(12px, var(--safe-t)) 12px calc(16px + var(--safe-b)); max-width: 720px; margin: 0 auto; overscroll-behavior-y: contain; }
 h1 { font-size: 1.35rem; margin: 8px 0 4px; letter-spacing: .02em; }
 h2 { font-size: 1.1rem; margin: 0 0 10px; }
 .sub { color: var(--muted); font-size: .9rem; margin-bottom: 14px; }
@@ -929,7 +935,7 @@ function restoreHash() {
     let h = u.searchParams.get("ap_h") || "";
     if (!h && /^[A-Za-z0-9]{5}$/.test(u.searchParams.get("room") || "")) h = "room=" + u.searchParams.get("room");
     if (!h && /^[A-Za-z0-9]{10}$/.test(u.searchParams.get("challenge") || "")) h = "challenge=" + u.searchParams.get("challenge");
-    if (!h || !/^(docs|doc=[\w-]{1,60}|room=[A-Za-z0-9]{5}|challenge=[A-Za-z0-9]{10})$/.test(h)) return;
+    if (!h || !/^(rec|docs|doc=[\w-]{1,60}|room=[A-Za-z0-9]{5}|challenge=[A-Za-z0-9]{10})$/.test(h)) return;
     history.replaceState(null, "", u.pathname + u.search + "#" + h);
   } catch (e) {}
 }
@@ -1072,6 +1078,13 @@ if (leavingLine || inAppBrowser()) showIabGate("");
 setPersistence(auth, browserLocalPersistence).catch(() => {});
 getRedirectResult(auth).catch((e) => { if (e && (e.code || e.message)) showLogin(friendlyAuthError(e), true); });
 onAuthStateChanged(auth, (u) => { onUser(u); });
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}
+
 
 </script>
 </body>
