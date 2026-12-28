@@ -1096,7 +1096,16 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth
   "use strict";
   const FS_BASE = "https://firestore.googleapis.com/v1/projects/all-pass-quiz/databases/(default)/documents";
   const CARD_ID = "ap-prep-quick";
+  const OWNER_UID = "wcTWOEHaa3cGGW0h36cROkoI7h13";
+  const OWNER_EMAIL = "b1301238@gm.cnu.edu.tw";
   const WD = "日一二三四五六";
+  const isOwnerUser = (u) => !!(u && u.uid === OWNER_UID && String(u.email || "").toLowerCase() === OWNER_EMAIL);
+  async function checkOwner() {
+    const apps = getApps(); if (!apps.length) return false;
+    const auth = getAuth(apps[0]);
+    if (!auth.currentUser && auth.authStateReady) await auth.authStateReady();
+    return isOwnerUser(auth.currentUser);
+  }
   let docsIdx = null, mediaIdx = null, loadingP = null, lastKey = "";
 
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1194,6 +1203,8 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth
   }
 
   function render() {
+    const apps = getApps(); const cur = apps.length ? getAuth(apps[0]).currentUser : null;
+    if (!isOwnerUser(cur)) { const old = document.getElementById(CARD_ID); if (old) old.remove(); return; }
     const home = document.getElementById("screen-home"); if (!home || !docsIdx) return;
     const today = ymdOf(new Date()), tomorrow = shiftYmd(today, 1);
     const list = pickPreviews(docsIdx.items, today, tomorrow);
@@ -1228,12 +1239,12 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth
   function tick() {
     if (document.body.classList.contains("ap-locked")) return;
     if (!document.getElementById("screen-home") || typeof window.openDoc !== "function") { if (tries++ < 60) setTimeout(tick, 500); return; }
-    loadIndexes(false).then(render).catch(() => {});
+    checkOwner().then((ok) => { if (!ok) { const old = document.getElementById(CARD_ID); if (old) old.remove(); return; } return loadIndexes(false).then(render); }).catch(() => {});
   }
   const start = () => { const mo = new MutationObserver(() => { if (!document.body.classList.contains("ap-locked")) { mo.disconnect(); tick(); } }); mo.observe(document.body, { attributes: true, attributeFilter: ["class"] }); tick(); };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
   /* 回到前景或跨過午夜時重新判斷今天／明天 */
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && !document.body.classList.contains("ap-locked")) { loadIndexes(true).then(render).catch(() => {}); } });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && !document.body.classList.contains("ap-locked")) { checkOwner().then((ok) => ok ? loadIndexes(true).then(render) : null).catch(() => {}); } });
   setInterval(() => { if (docsIdx && ymdOf(new Date()) !== lastKey.split("|")[0]) render(); }, 60000);
   /* 其他程式（例如主題橫幅）若改動首頁順序，維持卡片在最上方 */
   const homeEl = () => document.getElementById("screen-home");
