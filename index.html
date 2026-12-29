@@ -864,6 +864,62 @@ async function initialSync(user) {
   } finally { sync.applying = false; }
 }
 
+// ---------- T-165: 原文題中文翻譯面板串題修正（只在載入時改寫 app_src 的三個函式，不動 Firestore 內容）----------
+// 原因：attachBilingual 在「這題沒有翻譯」時直接 return，沒有移除上一題留下的 .bi-box，
+// 所以看過藥分原文題後，換到藥劑等其他科目的題目仍會看到上一題的「隱藏中文」與中文翻譯。
+function apFixBilingualSrc(src) {
+  try {
+    src = String(src || "");
+    if (src.indexOf("/* ap-bilingual-fix */") >= 0) return src;
+    const bankOld = `function bilingualBankOf(q) {
+  if (!q) return q;
+  if (q.question_zh) return q;
+  if (typeof QUESTIONS === "undefined" || !Array.isArray(QUESTIONS)) return q;
+  return QUESTIONS.find(x => subjectCanon(x.subject) === subjectCanon(q.subject) && x.question === q.question) || q;
+}`;
+    const bankNew = `function apBilingualSubjectOk(q) { /* ap-bilingual-fix */
+  const s = String((q && q.subject) || "");
+  const c = (typeof subjectCanon === "function") ? String(subjectCanon(s) || "") : s;
+  return c === "藥物分析" || c.indexOf("藥分") === 0 || s.indexOf("藥分") === 0;
+}
+function bilingualBankOf(q) { /* ap-bilingual-fix：只在藥分科目內、優先用題目 id 對應翻譯 */
+  if (!q) return q;
+  if (!apBilingualSubjectOk(q)) return q;
+  if (q.question_zh) return q;
+  if (typeof QUESTIONS === "undefined" || !Array.isArray(QUESTIONS)) return q;
+  const sameSubj = x => x && apBilingualSubjectOk(x) && subjectCanon(x.subject) === subjectCanon(q.subject);
+  if (q.id) {
+    const byId = QUESTIONS.find(x => sameSubj(x) && x.id === q.id);
+    if (byId) return byId.question_zh ? byId : q;
+  }
+  return QUESTIONS.find(x => sameSubj(x) && x.question_zh && x.question === q.question) || q;
+}`;
+    const hasOld = `function hasBilingual(q) {
+  const src = bilingualBankOf(q);
+  return !!(src && src.question_zh);
+}`;
+    const hasNew = `function hasBilingual(q) { /* ap-bilingual-fix：非藥分題一律視為沒有翻譯 */
+  if (!q || (typeof apBilingualSubjectOk === "function" && !apBilingualSubjectOk(q))) return false;
+  const src = bilingualBankOf(q);
+  return !!(src && src.question_zh && apBilingualSubjectOk(src));
+}`;
+    const attOld = `  const src = bilingualBankOf(q);
+  if (!stemEl || !hasBilingual(src)) return;
+  const old = stemEl.parentNode && stemEl.parentNode.querySelector(":scope > .bi-box");
+  if (old) old.remove();`;
+    const attNew = `  const src = bilingualBankOf(q);
+  if (!stemEl) return;
+  /* ap-bilingual-fix：換題時先移除上一題留下的翻譯面板與選項中文，再判斷這題要不要顯示 */
+  if (stemEl.parentNode) stemEl.parentNode.querySelectorAll(":scope > .bi-box").forEach(el => el.remove());
+  if (optsRoot) optsRoot.querySelectorAll(".bi-opt-zh").forEach(el => el.remove());
+  if (!hasBilingual(q) || !hasBilingual(src)) return;`;
+    const pairs = [[bankOld, bankNew], [hasOld, hasNew], [attOld, attNew]];
+    for (const [a] of pairs) { if (src.split(a).length !== 2) { console.warn("ap bilingual fix skipped: pattern mismatch"); return src; } }
+    for (const [a, b2] of pairs) src = src.replace(a, () => b2);
+    return src;
+  } catch (e) { console.warn("ap bilingual fix failed", e); return src; }
+}
+
 // ---------- boot the original app ----------
 function bootApp(bundleText) {
   const b = JSON.parse(bundleText);
@@ -873,7 +929,7 @@ function bootApp(bundleText) {
   put("game-extra", b.game_extra);
   window.QUESTIONS = JSON.parse(b.questions);
   const sc = document.createElement("script");
-  sc.textContent = "const QUESTIONS=window.QUESTIONS;\n" + b.app_src;
+  sc.textContent = "const QUESTIONS=window.QUESTIONS;\n" + apFixBilingualSrc(b.app_src);
   document.body.appendChild(sc);
 }
 function showUserBar(user) {
