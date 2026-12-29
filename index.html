@@ -1256,7 +1256,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth
 })();
 </script>
 <script type="module" id="ap-yt-video-module">
-/* ===== 🎬 期末教學影片 (YouTube)：語音摘要／心智圖清單頂端＋章節頁按鈕。只讀 content/video_index，不寫入任何資料，不改 app_src。 ===== */
+/* ===== 🎬 期末考複習影片 (YouTube)：期末考學習路徑（#finalplan-setup）頂端可收合區塊＋語音摘要章節頁按鈕。語音摘要清單頂端不再放影片總清單。只讀 content/video_index，不寫入任何資料，不改 app_src。 ===== */
 import { getApps } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 
@@ -1264,6 +1264,8 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth
   "use strict";
   const FS_BASE = "https://firestore.googleapis.com/v1/projects/all-pass-quiz/databases/(default)/documents";
   const LIST_ID = "ap-yt-videos";
+  const PLAN_ID = "finalplan-setup";
+  let planOpen = false;
   const DETAIL_ID = "ap-yt-detail";
   const CACHE_KEY = "allpass_video_index_v1";
   const SUBJ_ORDER = ["藥物化學(一)", "藥劑學(二)", "藥理學(一)"];
@@ -1397,16 +1399,25 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth
     if (document.getElementById(LIST_ID + "-style")) return;
     const st = document.createElement("style");
     st.id = LIST_ID + "-style";
-    st.textContent = "#" + LIST_ID + "{border:2px solid #e11d48;background:linear-gradient(180deg,#fff5f6,#ffffff);margin:0 0 12px;padding:14px 14px 12px}"
-      + "#" + LIST_ID + " h2{margin:0 0 6px;font-size:1.08rem}"
-      + "#" + LIST_ID + " .apy-subj{margin-top:10px}"
-      + "#" + LIST_ID + " .apy-subj h3{margin:0 0 6px;font-size:.95rem;color:#9f1239}"
-      + "#" + LIST_ID + " .apy-row{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #f3d0d6}"
+    const A = "#1F8F78";
+    st.textContent = "#" + LIST_ID + "{background:var(--card,#fff);border:1px solid var(--border,#d5e7e0);border-left:5px solid " + A + ";border-radius:var(--radius,16px);margin:0 0 12px;padding:0;box-shadow:var(--shadow,none);overflow:hidden}"
+      + "#" + LIST_ID + " > summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;min-height:56px;padding:12px 14px;font-weight:800;font-size:1.05rem;color:var(--text,#243238);user-select:none;-webkit-user-select:none}"
+      + "#" + LIST_ID + " > summary::-webkit-details-marker{display:none}"
+      + "#" + LIST_ID + " > summary::marker{content:\"\"}"
+      + "#" + LIST_ID + " .apy-sum-label{flex:1 1 auto;min-width:0}"
+      + "#" + LIST_ID + " .apy-count{flex:0 0 auto;font-size:.8rem;font-weight:800;padding:2px 9px;border-radius:999px;background:rgba(31,143,120,.14);color:" + A + "}"
+      + "#" + LIST_ID + " .apy-caret{flex:0 0 auto;color:" + A + ";font-size:.95rem;transition:transform .15s}"
+      + "#" + LIST_ID + "[open] .apy-caret{transform:rotate(180deg)}"
+      + "#" + LIST_ID + " .apy-body{padding:0 14px 12px}"
+      + "#" + LIST_ID + " .apy-subj{margin-top:6px}"
+      + "#" + LIST_ID + " .apy-subj h3{margin:8px 0 4px;font-size:.95rem;color:" + A + "}"
+      + "#" + LIST_ID + " .apy-row{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--border,#d5e7e0)}"
       + "#" + LIST_ID + " .apy-meta{flex:1 1 auto;min-width:0}"
       + "#" + LIST_ID + " .apy-ch{display:block;font-weight:800;line-height:1.35}"
       + "#" + LIST_ID + " .apy-title{display:block;margin-top:2px;font-size:.9rem;line-height:1.35;color:var(--text,#243238)}"
-      + "#" + LIST_ID + " .apy-dur{display:inline-block;margin-top:4px;font-size:.75rem;font-weight:800;padding:1px 8px;border-radius:999px;background:#ffe4e8;color:#9f1239}"
+      + "#" + LIST_ID + " .apy-dur{display:inline-block;margin-top:4px;font-size:.75rem;font-weight:800;padding:1px 8px;border-radius:999px;background:rgba(31,143,120,.12);color:" + A + "}"
       + "#" + LIST_ID + " .apy-go,#" + DETAIL_ID + " .apy-go{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:0 12px;border-radius:12px;background:#e11d48;color:#fff;font-weight:800;font-size:.92rem;text-decoration:none;white-space:nowrap}"
+      + "#" + LIST_ID + " .apy-go{background:" + A + "}"
       + "#" + DETAIL_ID + "{margin-top:10px}"
       + "#" + DETAIL_ID + " .apy-go{width:100%;box-sizing:border-box}"
       + "#" + DETAIL_ID + " .apy-one{margin-top:8px}";
@@ -1414,41 +1425,51 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth
   }
 
   function renderList() {
-    const setup = document.getElementById("media-setup");
-    if (!setup) return;
+    /* 影片總清單已從語音摘要清單頂端移走：若舊版殘留在 #media-setup 或其他非期末考學習路徑的位置，移除 */
+    const olds = document.querySelectorAll("#" + LIST_ID);
+    olds.forEach((el) => { if (!el.closest("#" + PLAN_ID)) el.remove(); });
+
+    const root = document.getElementById(PLAN_ID);
+    if (!root) return;
     const items = usableItems(videoIdx);
-    let card = document.getElementById(LIST_ID);
+    let box = root.querySelector(":scope > #" + LIST_ID);
     if (!items.length) {
-      if (card) card.remove();
+      if (box) box.remove();
       lastListKey = "";
       return;
     }
     ensureStyle();
     const groups = grouped(items);
     const key = groups.map((g) => g.name + ":" + g.items.map((it) => [it.id, it.title, it.chapter, it.duration, safeYoutube(it.youtube_url)].join("~")).join(",")).join("|");
-    if (!card) {
-      card = document.createElement("div");
-      card.id = LIST_ID;
-      card.className = "card";
-      card.setAttribute("aria-label", "期末教學影片 (YouTube)");
+    if (!box) {
+      box = document.createElement("details");
+      box.id = LIST_ID;
+      box.className = "card apy-fold";
+      box.setAttribute("aria-label", "期末考複習影片");
+      if (planOpen) box.open = true;
+      box.addEventListener("toggle", () => { planOpen = box.open; });
     }
-    if (key !== lastListKey || !card.childNodes.length) {
+    if (key !== lastListKey || !box.childNodes.length) {
       lastListKey = key;
-      card.innerHTML = "<h2>🎬 期末教學影片 (YouTube)</h2>" + groups.map((g) => {
-        return '<div class="apy-subj"><h3>' + esc(g.name) + "</h3>" + g.items.map((it) => {
-          const href = safeYoutube(it.youtube_url);
-          const dur = String(it.duration || "").trim();
-          const ch = String(it.chapter || "").trim();
-          const title = String(it.title || "").trim();
-          return '<div class="apy-row"><div class="apy-meta">'
-            + (ch ? '<span class="apy-ch">' + esc(ch) + "</span>" : "")
-            + (title && title !== ch ? '<span class="apy-title">' + esc(title) + "</span>" : "")
-            + (dur ? '<span class="apy-dur">' + esc(dur) + "</span>" : "")
-            + '</div><a class="apy-go" href="' + esc(href) + '" target="_blank" rel="noopener">觀看影片 ↗</a></div>';
+      const wasOpen = box.open;
+      box.innerHTML = '<summary><span class="apy-sum-label">🎬 期末考複習影片</span><span class="apy-count">' + items.length + ' 支</span><span class="apy-caret" aria-hidden="true">▾</span></summary>'
+        + '<div class="apy-body">' + groups.map((g) => {
+          return '<div class="apy-subj"><h3>' + esc(g.name) + "（" + g.items.length + " 支）</h3>" + g.items.map((it) => {
+            const href = safeYoutube(it.youtube_url);
+            const dur = String(it.duration || "").trim();
+            const ch = String(it.chapter || "").trim();
+            const title = String(it.title || "").trim();
+            return '<div class="apy-row"><div class="apy-meta">'
+              + (ch ? '<span class="apy-ch">' + esc(ch) + "</span>" : "")
+              + (title && title !== ch ? '<span class="apy-title">' + esc(title) + "</span>" : "")
+              + (dur ? '<span class="apy-dur">' + esc(dur) + "</span>" : "")
+              + '</div><a class="apy-go" href="' + esc(href) + '" target="_blank" rel="noopener">觀看影片 ↗</a></div>';
+          }).join("") + "</div>";
         }).join("") + "</div>";
-      }).join("");
+      box.open = wasOpen;
     }
-    if (setup.firstElementChild !== card) setup.insertBefore(card, setup.firstChild);
+    /* renderFinalPlanHome 會重寫 #finalplan-setup 的 innerHTML，所以每次都確認區塊仍在最上方 */
+    if (root.firstElementChild !== box) root.insertBefore(box, root.firstChild);
   }
 
   function currentMediaId() {
