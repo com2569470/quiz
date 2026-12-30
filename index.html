@@ -1154,6 +1154,10 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth
   const CARD_ID = "ap-prep-quick";
   const OWNER_UID = "wcTWOEHaa3cGGW0h36cROkoI7h13";
   const OWNER_EMAIL = "b1301238@gm.cnu.edu.tw";
+  /* 收合狀態：預設收合；使用者展開／收合後記在這台裝置（不屬於進度同步的 key） */
+  const OPEN_KEY = "ap_prep_quick_open";
+  const readOpenPref = () => { try { return localStorage.getItem(OPEN_KEY) === "1"; } catch (e) { return false; } };
+  const writeOpenPref = (v) => { try { localStorage.setItem(OPEN_KEY, v ? "1" : "0"); } catch (e) {} };
   const WD = "日一二三四五六";
   const isOwnerUser = (u) => !!(u && u.uid === OWNER_UID && String(u.email || "").toLowerCase() === OWNER_EMAIL);
   async function checkOwner() {
@@ -1234,8 +1238,15 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth
   function ensureStyle() {
     if (document.getElementById(CARD_ID + "-style")) return;
     const st = document.createElement("style"); st.id = CARD_ID + "-style";
-    st.textContent = "#" + CARD_ID + "{border:2px solid var(--accent,#1F8F78);background:linear-gradient(180deg,#f2fbf8,#ffffff);margin:0 0 12px;padding:14px 14px 12px}"
-      + "#" + CARD_ID + " h2{margin:0 0 8px;font-size:1.08rem}"
+    st.textContent = "#" + CARD_ID + "{border:2px solid var(--accent,#1F8F78);background:linear-gradient(180deg,#f2fbf8,#ffffff);margin:0 0 12px;padding:0;overflow:hidden}"
+      + "#" + CARD_ID + " > summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;min-height:56px;padding:12px 14px;font-weight:800;font-size:1.08rem;color:var(--text,#243238);user-select:none;-webkit-user-select:none}"
+      + "#" + CARD_ID + " > summary::-webkit-details-marker{display:none}"
+      + "#" + CARD_ID + " > summary::marker{content:\"\"}"
+      + "#" + CARD_ID + " .apq-sum-label{flex:1 1 auto;min-width:0}"
+      + "#" + CARD_ID + " .apq-count{flex:0 0 auto;font-size:.8rem;font-weight:800;padding:2px 9px;border-radius:999px;background:rgba(31,143,120,.14);color:var(--accent,#1F8F78)}"
+      + "#" + CARD_ID + " .apq-caret{flex:0 0 auto;color:var(--accent,#1F8F78);font-size:.95rem;transition:transform .15s}"
+      + "#" + CARD_ID + "[open] .apq-caret{transform:rotate(180deg)}"
+      + "#" + CARD_ID + " .apq-body{padding:0 14px 12px}"
       + "#" + CARD_ID + " .apq-item{margin-top:8px}"
       + "#" + CARD_ID + " .apq-main{display:block;width:100%;text-align:left;background:var(--card2,#f3faf7);color:var(--text,#243238);border:1px solid var(--border,#d8e8e2);border-radius:14px;padding:11px 12px;min-height:56px;cursor:pointer;font:inherit}"
       + "#" + CARD_ID + " .apq-main:active{transform:scale(.99)}"
@@ -1268,11 +1279,16 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth
     if (!list.length) { if (card) card.remove(); lastKey = today; return; }
     ensureStyle();
     const key = today + "|" + list.map((d) => d.id).join(",") + "|" + ((mediaIdx && mediaIdx.items) || []).map((m) => m.id).join(",");
-    if (!card) { card = document.createElement("div"); card.id = CARD_ID; card.className = "card"; card.setAttribute("aria-label", "今日／明日上課預習"); }
+    if (!card) {
+      card = document.createElement("details"); card.id = CARD_ID; card.className = "card apq-fold"; card.setAttribute("aria-label", "今日／明日上課預習");
+      if (readOpenPref()) card.open = true;
+      card.addEventListener("toggle", () => { if (card.isConnected) writeOpenPref(card.open); });
+    }
     if (key !== lastKey || !card.childNodes.length) {
       lastKey = key;
       const mediaItems = (mediaIdx && mediaIdx.items) || [];
-      card.innerHTML = "<h2>📌 今日／明日上課預習</h2>" + list.map((d) => {
+      const wasOpen = card.open;
+      card.innerHTML = '<summary><span class="apq-sum-label">📌 今日／明日上課預習</span><span class="apq-count">' + list.length + ' 堂</span><span class="apq-caret" aria-hidden="true">▾</span></summary><div class="apq-body">' + list.map((d) => {
         const isToday = d._d === today;
         const m = matchMedia(d, mediaItems);
         const subj = d.subject_short || d.subject || "";
@@ -1281,7 +1297,8 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth
         if (m && (m.image || m.outline)) links.push('<button type="button" data-media="' + esc(m.id) + '">🧠 心智圖</button>');
         return '<div class="apq-item"><button type="button" class="apq-main" data-doc="' + esc(d.id) + '"><span class="apq-go">開啟 ›</span><span class="apq-tag' + (isToday ? "" : " tmr") + '">' + (isToday ? "今天" : "明天") + " " + esc(dayLabel(d._d)) + '</span><span class="apq-subj">' + esc(subj) + (d.teacher ? "・" + esc(d.teacher) : "") + '</span><span class="apq-title">📘 ' + esc(d.title || d.id) + "</span></button>"
           + (links.length ? '<div class="apq-links">' + links.join("") + "</div>" : "") + "</div>";
-      }).join("");
+      }).join("") + "</div>";
+      card.open = wasOpen;
       card.onclick = (ev) => {
         const b = ev.target.closest("button"); if (!b || !card.contains(b)) return;
         if (b.dataset.doc) openDocId(b.dataset.doc);
