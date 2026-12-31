@@ -1,5 +1,5 @@
 // All-Pass 刷題網 Service Worker (network-first shell, never caches API/uploads)
-const CACHE = "allpass-pwa-v7";
+const CACHE = "allpass-pwa-v8";
 const PRECACHE = ["./", "./index.html", "./manifest.webmanifest", "./icons/icon-180.png", "./icons/icon-192.png", "./icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {

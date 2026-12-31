@@ -375,7 +375,7 @@ body:not(.ap-locked) #ap-gate { display: none; }
     <div id="ap-spin" class="ap-spin" aria-hidden="true"></div>
     <button type="button" id="ap-login" class="ap-btn" hidden>
       <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>
-      <span>用學校信箱登入（@gm.cnu.edu.tw）</span>
+      <span>用 Google 帳號登入（學校信箱 @gm.cnu.edu.tw）</span>
     </button>
     <div id="ap-iab-help" class="ap-iab-help" hidden>
       <p class="ap-iab-title">請改用 Safari 或 Chrome 開啟才能登入</p>
@@ -661,7 +661,8 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 auth.languageCode = "zh-TW";
 const provider = new GoogleAuthProvider();
-provider.setCustomParameters({ hd: SCHOOL_DOMAIN, prompt: "select_account" });
+/* T-187: no hd restriction, so the owner can pick the main Gmail; isAllowedEmail + Firestore rules decide access */
+provider.setCustomParameters({ prompt: "select_account" });
 
 const $g = (id) => document.getElementById(id);
 const ui = {
@@ -675,6 +676,9 @@ let busy = false;
 
 // ---------- helpers ----------
 const isSchoolEmail = (e) => typeof e === "string" && e.toLowerCase().endsWith("@" + SCHOOL_DOMAIN);
+/* T-187: school domain OR the owner's main Gmail (exact match); emailVerified is still required by the caller */
+const OWNER_MAIN_GMAIL = "com2569470@gmail.com";
+const isAllowedEmail = (e) => isSchoolEmail(e) || (typeof e === "string" && e.toLowerCase() === OWNER_MAIN_GMAIL);
 const b64ToBytes = (b64) => { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
 const bytesToB64 = (u) => { let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
 async function sha256Hex(bytes) {
@@ -920,6 +924,22 @@ function bilingualBankOf(q) { /* ap-bilingual-fix：只在藥分科目內、優�
   } catch (e) { console.warn("ap bilingual fix failed", e); return src; }
 }
 
+// ---------- T-187: 登入信箱清單把站主主信箱標成「本人」（只在載入時改寫 app_src，不動 Firestore 內容）----------
+function apOwnerGmailLabelSrc(src) {
+  try {
+    src = String(src || "");
+    if (src.indexOf("/* ap-owner-gmail-label */") >= 0) return src;
+    const pairs = [
+      [`function vzGroup(email) { const e = String(email || "").toLowerCase(); return !VZ_OK.test(e) ? "non" : e.startsWith("b120") ? "b120" : "b130"; }`, `function vzGroup(email) { /* ap-owner-gmail-label */ const e = String(email || "").toLowerCase(); if (e === "com2569470@gmail.com") return "owner"; return !VZ_OK.test(e) ? "non" : e.startsWith("b120") ? "b120" : "b130"; }`],
+      [`function vzStatus(email) { const e = String(email || "").toLowerCase(); return e === VZ_ADMIN_EMAIL ? "self" : vzGroup(e); }`, `function vzStatus(email) { /* ap-owner-gmail-label */ const e = String(email || "").toLowerCase(); if (e === "com2569470@gmail.com") return "owner"; return e === VZ_ADMIN_EMAIL ? "self" : vzGroup(e); }`],
+      ['s === "self" ? `<span class="vz-pill self">自己</span>` :', 's === "self" ? `<span class="vz-pill self">自己</span>` : s === "owner" ? `<span class="vz-pill self">本人</span>` :']
+    ];
+    for (const [a] of pairs) { if (src.split(a).length !== 2) { console.warn("ap owner gmail label skipped: pattern mismatch"); return src; } }
+    for (const [a, b2] of pairs) src = src.replace(a, () => b2);
+    return src;
+  } catch (e) { console.warn("ap owner gmail label failed", e); return src; }
+}
+
 // ---------- boot the original app ----------
 function bootApp(bundleText) {
   const b = JSON.parse(bundleText);
@@ -929,7 +949,7 @@ function bootApp(bundleText) {
   put("game-extra", b.game_extra);
   window.QUESTIONS = JSON.parse(b.questions);
   const sc = document.createElement("script");
-  sc.textContent = "const QUESTIONS=window.QUESTIONS;\n" + apFixBilingualSrc(b.app_src);
+  sc.textContent = "const QUESTIONS=window.QUESTIONS;\n" + apOwnerGmailLabelSrc(apFixBilingualSrc(b.app_src));
   document.body.appendChild(sc);
 }
 function showUserBar(user) {
@@ -1075,14 +1095,14 @@ function friendlyAuthError(e) {
 async function rejectAccount(user) {
   const em = (user && user.email) || "這個帳號";
   try { await signOut(auth); } catch (e) {}
-  showLogin(em + " 不是學校信箱。\n請改用 @" + SCHOOL_DOMAIN + " 帳號登入。", true);
+  showLogin(em + " 不是可登入的帳號。\n請改用 @" + SCHOOL_DOMAIN + " 學校信箱登入。", true);
 }
 let loading = false;
 async function onUser(user) {
   if (booted) { if (!user) location.reload(); return; }
   if (loading) return;
   if (!user) { showLogin(""); return; }
-  if (!isSchoolEmail(user.email) || !user.emailVerified) { await rejectAccount(user); return; }
+  if (!isAllowedEmail(user.email) || !user.emailVerified) { await rejectAccount(user); return; }
   ui.show("ap-login", false); ui.show("ap-external", false); ui.show("ap-copy", false); ui.show("ap-iab-help", false); ui.spin(true);
   loading = true;
   try {
